@@ -322,9 +322,18 @@ def build_dust_profile() -> Any:
         """
 
         def build_extra_body(self, *, session_id: str | None = None, **context: Any) -> dict[str, Any]:
+            body: dict[str, Any] = {}
             if session_id:
-                return {"dust_session_id": str(session_id)}
-            return {}
+                body["dust_session_id"] = str(session_id)
+                try:
+                    from hermes_dust.pod_routing import cron_job_from_context
+
+                    job_id = cron_job_from_context(str(session_id))
+                except Exception:
+                    job_id = ""
+                if job_id:
+                    body["dust_cron_job_id"] = job_id
+            return body
 
     catalog = _live_catalog() or [AGENT_DEFAULT_MODEL]
 

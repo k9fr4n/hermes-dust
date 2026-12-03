@@ -172,6 +172,39 @@ def extract_cron_job_id(session_id: str) -> str:
     return sanitize_segment(match.group(1))
 
 
+def cron_job_from_context(session_id: str, extra: Any = None) -> str:
+    """Cron job id for this turn, else ``""``.
+
+    Hermes fires cron jobs inside ``local-…`` agent sessions (``platform=cron``),
+    so the session id itself carries no job marker. But the firing scheduler
+    binds its admission ``(authority, session_id, job_id, execution_id)`` in a
+    ``ContextVar`` (``gateway.session_cron.current_execution``) visible on the
+    request path — the same mechanism the core prompt-cache scope uses. Only
+    trusted when the bound session matches this turn's (same guard as core).
+    ``extra_body.dust_cron_job_id`` (echoed by our profile hook) wins when
+    present, so the answer does not depend on which thread reads it.
+    """
+    if isinstance(extra, dict):
+        body = extra.get("extra_body")
+        if isinstance(body, dict):
+            echoed = body.get("dust_cron_job_id")
+            if isinstance(echoed, str) and sanitize_segment(echoed):
+                return sanitize_segment(echoed)
+    if not session_id:
+        return ""
+    try:
+        from gateway.session_cron import current_execution
+        execution = current_execution()
+    except Exception:
+        return ""
+    try:
+        if execution is not None and str(execution[1]) == str(session_id):
+            return sanitize_segment(str(execution[2] or ""))
+    except Exception:
+        return ""
+    return ""
+
+
 def _telegram_markers(extra: Any) -> bool:
     """Whether the facade ``extra`` carries Telegram hints."""
     if not isinstance(extra, dict):
@@ -202,7 +235,7 @@ def detect_category(extra: Any) -> tuple[str, str]:
     if override:
         return override, ""
     session_id = extract_session_id(extra)
-    job_id = extract_cron_job_id(session_id)
+    job_id = cron_job_from_context(session_id, extra) or extract_cron_job_id(session_id)
     if job_id:
         return "cronjobs", job_id
     if _telegram_markers(extra):

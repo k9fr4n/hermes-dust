@@ -59,6 +59,30 @@ class TestPodRouting(unittest.TestCase):
         os.environ["HERMES_DUST_POD"] = "hermes-pinned"
         self.assertEqual(routing.resolve_pod_name("default", "telegram"), "hermes-pinned")
 
+    def test_cron_job_from_scheduler_context(self) -> None:
+        import sys
+        import types
+
+        gateway = types.ModuleType("gateway")
+        session_cron = types.ModuleType("gateway.session_cron")
+        session_cron.current_execution = lambda: (None, "local-abc123", "Oeil CELL NA", "ex1")
+        gateway.session_cron = session_cron
+        sys.modules["gateway"] = gateway
+        sys.modules["gateway.session_cron"] = session_cron
+        self.addCleanup(lambda: (sys.modules.pop("gateway", None), sys.modules.pop("gateway.session_cron", None)))
+        # A cron fire hides inside a local-* session: the bound admission carries the job id.
+        category, job = routing.detect_category({"extra_body": {"dust_session_id": "local-abc123"}})
+        self.assertEqual((category, job), ("cronjobs", "oeil-cell-na"))
+        # Bound admission for another session must not leak into this turn.
+        category, job = routing.detect_category({"extra_body": {"dust_session_id": "local-other"}})
+        self.assertEqual((category, job), ("sessions", ""))
+        # Echoed job id wins without needing the live context.
+        session_cron.current_execution = lambda: None
+        category, job = routing.detect_category(
+            {"extra_body": {"dust_session_id": "local-abc123", "dust_cron_job_id": "Veille"}}
+        )
+        self.assertEqual((category, job), ("cronjobs", "veille"))
+
     def test_sanitize(self) -> None:
         self.assertEqual(routing.sanitize_segment("Veille Quotidienne!"), "veille-quotidienne")
         self.assertEqual(routing.resolve_pod_name("Default", "Sessions"), "hermes-default-sessions")
