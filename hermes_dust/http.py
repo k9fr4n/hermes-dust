@@ -349,6 +349,38 @@ def _error_detail(body: Any) -> tuple[str | None, str]:
     return (None, "")
 
 
+def _transport_hint(exc: Any) -> str:
+    """Short transport diagnostics when Dust answers with an empty body.
+
+    Plugin ``logger`` output never reaches ``docker logs`` (only the exception
+    message surfaces via the traceback + conversation_loop summary), so the
+    exception type and a few response headers ride the message itself.
+    """
+    if exc is None:
+        return ""
+    name = type(exc).__name__
+    headers = getattr(exc, "headers", None) or getattr(exc, "hdrs", None)
+    interesting = ("content-length", "content-type", "server", "cf-ray", "x-dust-request-id", "dust-request-id")
+    picked: list[str] = []
+    if headers is not None and hasattr(headers, "items"):
+        try:
+            items = {str(k).lower(): str(v) for k, v in headers.items()}
+        except Exception:
+            items = {}
+        for key in interesting:
+            if key in items:
+                picked.append(f"{key}={items[key][:60]}")
+    elif headers is not None:
+        try:
+            picked.append(str(headers)[:200])
+        except Exception:
+            pass
+    hint = "empty-body"
+    if picked:
+        hint += " " + " ".join(picked)
+    return f" [{name}: {hint}]"
+
+
 def dust_json(
     context: DustRequestContext,
     path: str,
@@ -390,10 +422,13 @@ def dust_json(
             preview[:500],
         )
         label = f" [{code}]" if code else ""
+        transport = ""
+        if not detail:
+            transport = _transport_hint(response.raw)
         raise DustApiError(
             response.status,
             classify_status(response.status),
             code,
-            f"Dust {path} failed with {response.status}{label}: {detail or 'request failed'}",
+            f"Dust {path} failed with {response.status}{label}: {detail or 'request failed'}{transport}",
         )
     return response.body

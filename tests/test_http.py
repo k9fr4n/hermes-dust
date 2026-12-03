@@ -90,6 +90,27 @@ class TestHttpErrorBody(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(data, b"plain rejection")
 
+    def test_dust_json_empty_body_carries_transport_hint(self) -> None:
+        class BareError(Exception):
+            code = 400
+
+            def __init__(self) -> None:
+                super().__init__("HTTP Error 400: Bad Request")
+                self.headers = {"Content-Length": "0", "Server": "cloudflare"}
+
+            def read(self, *args: object) -> bytes:
+                return b""
+
+        def fetch(url: str, method: str = "GET", headers=None, body=None, timeout_s=None):  # type: ignore[no-untyped-def]
+            raise BareError()
+
+        with self.assertRaises(DustApiError) as caught:
+            dust_json(_context(fetch), "assistant/conversations", method="POST", body={"a": 1})
+        message = str(caught.exception)
+        self.assertIn("failed with 400", message)
+        self.assertIn("BareError", message)
+        self.assertIn("empty-body", message)
+
     def test_empty_content_refused_before_network(self) -> None:
         from hermes_dust.conversations import DustTurn, create_conversation, post_message
 
