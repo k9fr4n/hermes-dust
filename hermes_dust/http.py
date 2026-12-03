@@ -10,7 +10,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
 import json
+import logging
 import urllib.request
+
+logger = logging.getLogger(__name__)
 
 # User agent Dust requires before it accepts a "cli" message origin.
 # isUserMessageContextValid gates that origin on authMethod == "oauth" and
@@ -109,11 +112,78 @@ class _ResponseView:
     def ok(self) -> bool:
         return 200 <= self.status < 300
 
+    def read_raw(self) -> bytes:
+        """Read the body exactly once; empty when unreadable."""
+        try:
+            raw = self._response.read()
+        except Exception:
+            return b""
+        if raw is None:
+            return b""
+        if isinstance(raw, bytes):
+            return raw
+        return str(raw).encode("utf-8")
+
     def json(self) -> Any:
-        raw = self._response.read()
+        raw = self.read_raw()
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
         return json.loads(raw) if raw else {}
+
+
+def _decode_body_bytes(data: bytes) -> Any | None:
+    """Decode an error body as JSON; None when absent or not JSON."""
+    if not data:
+        return None
+    try:
+        text = data.decode("utf-8") if isinstance(data, bytes) else str(data)
+    except Exception:
+        return None
+    if not text.strip():
+        return None
+    try:
+        return json.loads(text)
+    except Exception:
+        # Plain-text rejection (proxy, WAF): keep the text so the caller
+        # can surface it instead of a bare "request failed".
+        return {"error": {"type": "http_error", "message": text.strip()[:2000]}}
+
+
+def _http_error_body(exc: BaseException) -> bytes:
+    """Extract the response body carried by an HTTP error.
+
+    ``urllib`` raises ``HTTPError`` for every 4xx/5xx: the JSON Dust
+    returns (``{"error": {"type": ..., "message": ...}}``) stays on the
+    exception and is lost unless read here. Test doubles may expose the
+    same payload as ``body``/``data`` instead of a ``read()`` stream.
+    """
+    for attr in ("read",):
+        getter = getattr(exc, attr, None)
+        if callable(getter):
+            try:
+                data = getter()
+            except Exception:
+                continue
+            if data is None:
+                continue
+            if isinstance(data, bytes):
+                if data:
+                    return data
+            elif isinstance(data, str):
+                if data:
+                    return data.encode("utf-8")
+    for attr in ("body", "data", "response_body"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, bytes) and value:
+            return value
+        if isinstance(value, str) and value:
+            return value.encode("utf-8")
+        if isinstance(value, dict):
+            try:
+                return json.dumps(value).encode("utf-8")
+            except Exception:
+                continue
+    return b""
 
 
 @dataclass
@@ -178,20 +248,26 @@ def dust_fetch(
             status = getattr(exc, "code", None) or getattr(exc, "status", None)
             if status is None:
                 raise
-            return DustResponse(status=int(status), raw=exc)
+            # urllib raises HTTPError for 4xx/5xx: the Dust JSON stays on
+            # the exception. Without reading it every 400 logs as a bare
+            # "request failed" and Hermes can only classify a generic
+            # format_error ("Dust rejected this request").
+            decoded = _decode_body_bytes(_http_error_body(exc))
+            return DustResponse(status=int(status), body=decoded, raw=exc)
         if isinstance(response, DustResponse):
             return response
         view = _ResponseView(response)
-        try:
-            decoded: Any = view.json() if view.ok else None
-            if not view.ok:
-                try:
-                    decoded = view.json()
-                except Exception:
-                    decoded = None
-        except Exception:
-            decoded = None
-        return DustResponse(status=view.status, body=decoded, raw=response)
+        status = view.status
+        raw = view.read_raw()
+        if view.ok:
+            try:
+                text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+                decoded = json.loads(text) if text.strip() else {}
+            except Exception:
+                decoded = None
+        else:
+            decoded = _decode_body_bytes(raw)
+        return DustResponse(status=status, body=decoded, raw=response)
 
     response = send(resolve_token(context.access_token))
     if response.status != 401 or not callable(context.access_token):
@@ -224,7 +300,7 @@ def dust_bytes(
             status = getattr(exc, "code", None) or getattr(exc, "status", None)
             if status is None:
                 raise
-            return int(status), b""
+            return int(status), _http_error_body(exc)
         if isinstance(response, DustResponse):
             raw_body_value = response.body
             if isinstance(raw_body_value, bytes):
@@ -253,6 +329,26 @@ def dust_bytes(
     return send(resolve_token(context.access_token, True))
 
 
+def _error_detail(body: Any) -> tuple[str | None, str]:
+    """Extract (type, message) from a Dust error body, whatever its shape."""
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict):
+            message = error.get("message") or error.get("type") or ""
+            code = error.get("type") or error.get("code")
+            return (str(code) if code else None, str(message) if message else "")
+        if isinstance(error, str) and error:
+            return (error, error)
+        # Some proxies answer {"message": ...} without the "error" envelope.
+        message = body.get("message")
+        if isinstance(message, str) and message:
+            code = body.get("type") or body.get("code")
+            return (str(code) if code else None, message)
+    if isinstance(body, str) and body.strip():
+        return (None, body.strip()[:2000])
+    return (None, "")
+
+
 def dust_json(
     context: DustRequestContext,
     path: str,
@@ -264,16 +360,40 @@ def dust_json(
     """Perform one Dust API call and decode its JSON body."""
     response = dust_fetch(context, path, method=method, body=body, raw_body=raw_body, headers=headers)
     if not response.ok:
-        detail = ""
-        if isinstance(response.body, dict):
+        code, detail = _error_detail(response.body)
+        if code is None and isinstance(response.body, dict):
             error = response.body.get("error") or {}
-            detail = error.get("message") or error.get("type") or ""
+            raw_code = error.get("type") if isinstance(error, dict) else None
+            code = str(raw_code) if raw_code else None
+        try:
+            payload_size = len(json.dumps(body)) if body is not None else 0
+        except Exception:
+            payload_size = -1
+        preview = ""
+        if isinstance(body, dict):
+            try:
+                message = (body.get("message") or {})
+                content = message.get("content") if isinstance(message, dict) else None
+                if isinstance(content, str) and content.strip():
+                    preview = content.strip()[:500]
+            except Exception:
+                preview = ""
+        logger.warning(
+            "dust: %s %s -> %s kind=%s code=%s detail=%s payload_bytes=%s preview=%s",
+            method,
+            path,
+            response.status,
+            classify_status(response.status),
+            code or "-",
+            (detail or "request failed")[:2000],
+            payload_size,
+            preview[:500],
+        )
+        label = f" [{code}]" if code else ""
         raise DustApiError(
             response.status,
             classify_status(response.status),
-            (response.body.get("error") or {}).get("type")
-            if isinstance(response.body, dict)
-            else None,
-            f"Dust {path} failed with {response.status}: {detail or 'request failed'}",
+            code,
+            f"Dust {path} failed with {response.status}{label}: {detail or 'request failed'}",
         )
     return response.body

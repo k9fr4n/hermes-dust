@@ -183,10 +183,24 @@ def find_unfinished_agent_message_ids(conversation: dict[str, Any]) -> list[str]
     return ids
 
 
+def _require_usable_content(turn: DustTurn, route: str) -> str:
+    """Refuse an empty user message before Dust answers it with HTTP 400.
+
+    Dust's ``invalid_request_body`` / ``must have non-empty content`` rejection
+    is deterministic and non-retryable: Hermes surfaces it as "Dust rejected
+    this request / switch provider or start a new chat". Failing here names
+    the empty payload instead of burning a turn on it.
+    """
+    if isinstance(turn.content, str) and turn.content.strip() != "":
+        return turn.content
+    raise ValueError(f"Dust {route} refused: message content is empty (nothing to send).")
+
+
 def create_conversation(
     dust_json: Callable[..., Any], turn: DustTurn, space_id: str | None = None
 ) -> DustTurnHandle:
     """Open a new conversation and send its first message."""
+    _require_usable_content(turn, "assistant/conversations")
     body = dust_json(
         "assistant/conversations",
         method="POST",
@@ -225,6 +239,7 @@ def post_message(
     dust_json: Callable[..., Any], conversation_id: str, turn: DustTurn
 ) -> DustTurnHandle:
     """Send a further message to an existing conversation."""
+    _require_usable_content(turn, f"assistant/conversations/{conversation_id}/messages")
     try:
         body = dust_json(
             f"assistant/conversations/{conversation_id}/messages",
