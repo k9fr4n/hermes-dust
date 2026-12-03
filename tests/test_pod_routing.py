@@ -37,6 +37,16 @@ class TestPodRouting(unittest.TestCase):
         category, job = routing.detect_category({})
         self.assertEqual((category, job), ("sessions", ""))
 
+    def test_detect_category_via_echoed_session_id(self) -> None:
+        # The transport drops session_id; our profile hook echoes it back as
+        # extra_body.dust_session_id (DustProfile.build_extra_body).
+        category, job = routing.detect_category({"extra_body": {"dust_session_id": "cron_veille_20261128_083000"}})
+        self.assertEqual((category, job), ("cronjobs", "veille"))
+        category, job = routing.detect_category({"extra_body": {"dust_session_id": "20261203_124742_774eb558"}})
+        self.assertEqual((category, job), ("telegram", ""))
+        category, job = routing.detect_category({"extra_body": {"dust_session_id": "local-8507423febe7f12e7"}})
+        self.assertEqual((category, job), ("sessions", ""))
+
     def test_profile_from_hermes_home(self) -> None:
         os.environ["HERMES_HOME"] = "/home/u/.hermes/profiles/coder"
         self.assertEqual(routing.get_hermes_profile(), "coder")

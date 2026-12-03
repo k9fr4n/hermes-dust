@@ -309,9 +309,26 @@ def build_dust_profile() -> Any:
 
     from hermes_dust.models import AGENT_DEFAULT_MODEL, fetch_models, hermes_model_capabilities
 
+    class DustProfile(ProviderProfile):
+        """Dust workspace agent profile.
+
+        The transport consumes ``session_id`` for its own hooks and never
+        forwards it to ``create_client``/``chat.completions.create`` — so pod
+        routing (profile + usage category + cron job id, see
+        ``hermes_dust.pod_routing``) would be blind. Echoing it back here as
+        ``extra_body.dust_session_id`` is the only channel that reaches the
+        facade client's ``extra`` untouched (no wire validation: our client is
+        a conversation-API facade, not the OpenAI SDK).
+        """
+
+        def build_extra_body(self, *, session_id: str | None = None, **context: Any) -> dict[str, Any]:
+            if session_id:
+                return {"dust_session_id": str(session_id)}
+            return {}
+
     catalog = _live_catalog() or [AGENT_DEFAULT_MODEL]
 
-    profile = ProviderProfile(
+    profile = DustProfile(
         name=PROVIDER_NAME,
         aliases=PROVIDER_ALIASES,
         display_name=DISPLAY_NAME,

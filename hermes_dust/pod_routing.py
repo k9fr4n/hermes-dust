@@ -48,6 +48,12 @@ from typing import Any
 
 CRON_SESSION_RE = re.compile(r"^cron_(.+?)(?:_\d{8}_\d{6})?$", re.IGNORECASE)
 
+# Gateway messaging sessions (Telegram and cie) get timestamp ids like
+# ``20261203_124742_774eb558`` — no platform marker inside, but the shape
+# is distinct from ``local-…`` desktop/CLI sessions and ``cron_…`` fires.
+# Observed in the gateway session store (state.db).
+GATEWAY_SESSION_RE = re.compile(r"^\d{8}_\d{6}_[0-9a-f]+$", re.IGNORECASE)
+
 _FALLBACK_PROFILE = "default"
 
 # A pod name travels through URLs and the Dust UI: keep it to lowercase
@@ -129,7 +135,12 @@ def get_hermes_profile(explicit: str = "") -> str:
 
 
 def extract_session_id(extra: Any) -> str:
-    """Best-effort session id from the facade ``extra`` kwargs."""
+    """Best-effort session id from the facade ``extra`` kwargs.
+
+    The Hermes transport drops ``session_id`` before calling the client, so
+    our own profile hook echoes it back as ``extra_body.dust_session_id``
+    (see ``DustProfile.build_extra_body``) — that key is read first.
+    """
     if not isinstance(extra, dict):
         return ""
     for key in ("session_id", "sessionId", "session-id"):
@@ -138,7 +149,7 @@ def extract_session_id(extra: Any) -> str:
             return value.strip()
     body = extra.get("extra_body")
     if isinstance(body, dict):
-        for key in ("session_id", "sessionId", "session-id"):
+        for key in ("dust_session_id", "session_id", "sessionId", "session-id"):
             value = body.get(key)
             if isinstance(value, str) and value.strip():
                 return value.strip()
@@ -184,6 +195,8 @@ def detect_category(extra: Any) -> tuple[str, str]:
     """Return ``(category, job_id)`` for one turn.
 
     ``job_id`` is only set for ``cronjobs`` with an identifiable job.
+    Gateway messaging sessions (``YYYYMMDD_HHMMSS_hex``) map to
+    ``telegram`` — today the only messaging platform on this gateway.
     """
     override = sanitize_segment(_explicit_env("HERMES_DUST_CATEGORY"))
     if override:
@@ -193,6 +206,8 @@ def detect_category(extra: Any) -> tuple[str, str]:
     if job_id:
         return "cronjobs", job_id
     if _telegram_markers(extra):
+        return "telegram", ""
+    if session_id and GATEWAY_SESSION_RE.match(session_id.strip()):
         return "telegram", ""
     return "sessions", ""
 
