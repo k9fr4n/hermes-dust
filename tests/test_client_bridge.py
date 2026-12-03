@@ -69,7 +69,7 @@ class FakeBridgeClient(DustClient):
             return {}
         raise AssertionError(f"unexpected route {method} {path}")
 
-    def _pod_ops(self):  # type: ignore[override]
+    def _pod_ops(self, pod_name=None):  # type: ignore[override]
         return {**self._fake_pod.ops(), "space_id": "space1"}
 
     def _open_sse_response(self, path):  # type: ignore[override]

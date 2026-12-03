@@ -251,6 +251,8 @@ def _refreshed_token(entry: Any, refresh: bool) -> str:
 
 def create_dust_client(**client_kwargs: Any) -> Any:
     """Supply the Dust facade client instead of the standard HTTP client."""
+    import os
+
     from hermes_dust.client import DustClient, DustClientConfig, split_model_variant
 
     entry = _pick_entry()
@@ -265,6 +267,10 @@ def create_dust_client(**client_kwargs: Any) -> Any:
             workspace_id=workspace_id,
             agent_s_id="dust",
             reasoning_effort=variant_effort,
+            profile=str(
+                client_kwargs.get("profile") or client_kwargs.get("hermes_profile") or os.environ.get("HERMES_DUST_PROFILE") or ""
+            ),
+            project_dir=str(client_kwargs.get("project_dir") or client_kwargs.get("cwd") or ""),
         )
     )
 

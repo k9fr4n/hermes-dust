@@ -80,6 +80,7 @@ class DustClientConfig:
     reasoning_effort: str | None = None
     space_id: str | None = None
     project_dir: str = ""
+    profile: str = ""
     timeout_ms: float | None = 30_000
 
 
@@ -245,14 +246,36 @@ class DustClient:
     def _dust_json(self, path: str, method: str = "GET", body: Any = None) -> Any:
         return dust_json(self._context(self._workspace_base()), path, method=method, body=body)
 
-    def _pod_ops(self) -> dict[str, Any]:
-        """Exchange pod file operations, ensured once per workspace."""
+    def _pod_ops(self, pod_name: str | None = None) -> dict[str, Any]:
+        """Exchange pod file operations, ensured once per pod.
+
+        The cache is keyed by region/workspace/pod name: one process can
+        serve several profiles and categories (interactive sessions,
+        Telegram, one pod per cron job) without reusing the wrong pod.
+        """
         import logging
 
         from hermes_dust.bridge.pod import ensure_pod, make_pod_ops
-        from hermes_dust.bridge.protocol import HELPER_PATH, helper_script
+        from hermes_dust.bridge.protocol import HELPER_PATH, helper_script, pod_name_for
+        from hermes_dust.pod_routing import get_hermes_profile, resolve_pod_name
 
-        key = f"{self.config.region}/{self.config.workspace_id}"
+        # Per-turn routing passes pod_name explicitly (see _prepare); this
+        # default only covers direct _pod_ops() callers (tests, probes).
+        if pod_name is None:
+            profile = get_hermes_profile(self.config.profile)
+            if self.config.project_dir:
+                legacy = pod_name_for(self.config.project_dir)
+                # A project dir still pins the pod (opencode behavior); the
+                # profile prefix keeps it out of the shared default pod.
+                if legacy.startswith("hermes-"):
+                    name = f"hermes-{profile}-{legacy[len('hermes-'):]}"
+                else:
+                    name = resolve_pod_name(profile, "sessions")
+            else:
+                name = resolve_pod_name(profile, "sessions")
+        else:
+            name = pod_name
+        key = f"{self.config.region}/{self.config.workspace_id}/{name}"
         cached = self._pod_cache.get(key)
         if cached is not None:
             return cached
@@ -263,7 +286,7 @@ class DustClient:
         def json_fn(path: str, method: str = "GET", body: Any = None) -> Any:
             return dust_json(context_fn(), path, method=method, body=body)
 
-        pod, _created = ensure_pod(json_fn, pod_name_for(self.config.project_dir))
+        pod, _created = ensure_pod(json_fn, name)
         ops = make_pod_ops(context_fn, pod.s_id)
         try:
             present: bool | None = None
@@ -286,7 +309,13 @@ class DustClient:
         return self._pod_cache[key]
 
     # -- turns -----------------------------------------------------------------
-    def _send(self, prompt: list[dict[str, Any]], model: str, tools: list[dict[str, Any]]) -> _TurnState:
+    def _send(
+        self,
+        prompt: list[dict[str, Any]],
+        model: str,
+        tools: list[dict[str, Any]],
+        extra: dict[str, Any] | None = None,
+    ) -> _TurnState:
         if not self.config.workspace_id:
             raise ValueError("No Dust workspace is configured; run `hermes auth add dust` and choose one.")
         raw_model = model.split("/", 1)[-1] if "/" in model else model
@@ -305,7 +334,11 @@ class DustClient:
             check_model_allowed(f"{provider_id}:{model_id}", cached[0])
         reasoning_effort = variant_effort or self.config.reasoning_effort
         plan = plan_turn(self.threads, prompt)
-        ops = self._pod_ops()
+        from hermes_dust.pod_routing import detect_category, get_hermes_profile, resolve_pod_name
+
+        category, job_id = detect_category(extra or {})
+        pod_name = resolve_pod_name(get_hermes_profile(self.config.profile), category, job_id)
+        ops = self._pod_ops(pod_name)
         note = hermes_bridge_note(tool_signatures(tools) if tools else None)
         deliveries = [d for turn in self._turns.values() if turn.session for d in turn.session.deliveries]
         for turn in self._turns.values():
@@ -639,7 +672,7 @@ class DustClient:
                 follow_up.session.record_outcome(tool_call_id, output, is_error)
             return follow_up, shell_tool
         prompt = _host_messages_to_prompt(messages)
-        return self._send(prompt, model, tools), shell_tool
+        return self._send(prompt, model, tools, extra), shell_tool
 
     def complete_turn(self, *, messages: list[dict[str, Any]], model: str, extra: dict[str, Any]) -> Any:
         turn, shell_tool = self._prepare(messages, model, extra)

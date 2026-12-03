@@ -1,0 +1,58 @@
+"""Unit tests for pod routing: hermes-<profile>-<category>[-<jobid>]."""
+
+import os
+import unittest
+
+from hermes_dust import pod_routing as routing
+
+
+class TestPodRouting(unittest.TestCase):
+    def setUp(self) -> None:
+        self._env = dict(os.environ)
+        for key in ("HERMES_DUST_POD", "HERMES_DUST_PROFILE", "HERMES_DUST_CATEGORY", "HERMES_HOME", "HERMES_PROFILE"):
+            os.environ.pop(key, None)
+
+    def tearDown(self) -> None:
+        os.environ.clear()
+        os.environ.update(self._env)
+
+    def test_naming_contract(self) -> None:
+        self.assertEqual(routing.resolve_pod_name("default", "sessions"), "hermes-default-sessions")
+        self.assertEqual(routing.resolve_pod_name("default", "telegram"), "hermes-default-telegram")
+        self.assertEqual(
+            routing.resolve_pod_name("default", "cronjobs", "veille"),
+            "hermes-default-cronjobs-veille",
+        )
+
+    def test_cron_job_id_extraction(self) -> None:
+        self.assertEqual(routing.extract_cron_job_id("cron_veille_20261128_083000"), "veille")
+        self.assertEqual(routing.extract_cron_job_id("cron_my-job"), "my-job")
+        self.assertEqual(routing.extract_cron_job_id("plain-session"), "")
+
+    def test_detect_category(self) -> None:
+        category, job = routing.detect_category({"extra_body": {"session_id": "cron_veille_20261128_083000"}})
+        self.assertEqual((category, job), ("cronjobs", "veille"))
+        category, _ = routing.detect_category({"platform": "telegram"})
+        self.assertEqual(category, "telegram")
+        category, job = routing.detect_category({})
+        self.assertEqual((category, job), ("sessions", ""))
+
+    def test_profile_from_hermes_home(self) -> None:
+        os.environ["HERMES_HOME"] = "/home/u/.hermes/profiles/coder"
+        self.assertEqual(routing.get_hermes_profile(), "coder")
+        os.environ["HERMES_HOME"] = "/home/u/.hermes"
+        self.assertEqual(routing.get_hermes_profile(), "default")
+        os.environ["HERMES_DUST_PROFILE"] = "Taff"
+        self.assertEqual(routing.get_hermes_profile(), "taff")
+
+    def test_full_pod_override_wins(self) -> None:
+        os.environ["HERMES_DUST_POD"] = "hermes-pinned"
+        self.assertEqual(routing.resolve_pod_name("default", "telegram"), "hermes-pinned")
+
+    def test_sanitize(self) -> None:
+        self.assertEqual(routing.sanitize_segment("Veille Quotidienne!"), "veille-quotidienne")
+        self.assertEqual(routing.resolve_pod_name("Default", "Sessions"), "hermes-default-sessions")
+
+
+if __name__ == "__main__":
+    unittest.main()
