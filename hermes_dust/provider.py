@@ -28,14 +28,15 @@ DISPLAY_NAME = "Dust"
 DESCRIPTION = "Dust workspace agents (dust.tt) — WorkOS user grant, billed as interactive user usage."
 SIGNUP_URL = "https://dust.tt"
 
-# Curated picker list when the live catalog fetch fails. Entries are Dust
-# modelSelection ids (providerId:modelId); the agent default needs no
-# override and always works.
+# Curated picker list when no catalog was ever fetched (pre-login) and the
+# disk cache below is empty. Entries are Dust modelSelection ids
+# (providerId:modelId); kept current with the live catalog because a stale id
+# picked here dies later with HTTP 400 ``model_disabled``.
 FALLBACK_MODELS = (
-    "anthropic:claude-sonnet-5",
-    "anthropic:claude-opus-5",
-    "openai:gpt-5.6-sol",
-    "google_ai_studio:gemini-3.1-pro-preview",
+    "anthropic:claude-sonnet-5-5",
+    "anthropic:claude-opus-5-5",
+    "openai:gpt-6.2-sol",
+    "google_ai_studio:gemini-4-carbon",
 )
 
 
@@ -178,15 +179,24 @@ def _host(region: str) -> str:
 
 
 def fetch_dust_models(api_key: str | None = None, base_url: str | None = None, timeout: float = 8.0) -> list[str] | None:
-    """Live model ids for the picker; None lets the core use fallbacks."""
+    """Live model ids for the picker; cached ids when the fetch fails.
+
+    A failed fetch no longer falls straight through to the hardcoded
+    ``FALLBACK_MODELS`` (stale within weeks as Dust evolves): the last live
+    list cached on disk is served instead. A None return — no live fetch and
+    no cache yet (typically pre-login) — is what lets the core use the
+    hardcoded fallbacks.
+    """
+    from hermes_dust.catalog_cache import load_cached_models, save_cached_models
     from hermes_dust.http import DustRequestContext, dust_json
     from hermes_dust.models import fetch_models
 
     try:
         entry = _pick_entry()
     except Exception:
-        # No pool (or no grant): the picker falls back to curated models.
-        return None
+        # No pool (or no grant): the picker falls back to cached, then curated models.
+        cached = load_cached_models(max_age_s=None)
+        return cached[0] if cached is not None else None
     access_token, region, workspace_id = _entry_context(entry)
     if not workspace_id:
         return None
@@ -200,9 +210,17 @@ def fetch_dust_models(api_key: str | None = None, base_url: str | None = None, t
         models = fetch_models(lambda: dust_json(context, "models"))
     except Exception as exc:
         logger.warning("dust: catalog fetch failed: %s", exc)
+        cached = load_cached_models(max_age_s=None)
+        if cached is not None:
+            logger.warning("dust: serving %d cached model ids", len(cached[0]))
+            return cached[0]
         return None
     ids = [m.id for m in models if m.id != "agent-default"]
-    return ids or None
+    if ids:
+        save_cached_models(ids)
+        return ids
+    cached = load_cached_models(max_age_s=None)
+    return cached[0] if cached is not None else None
 
 
 def dust_picker_catalog(force_refresh: bool = False) -> list[str] | None:

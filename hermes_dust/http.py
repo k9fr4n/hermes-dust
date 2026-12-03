@@ -34,13 +34,35 @@ DustFailureKind = Literal[
 
 
 class DustApiError(Exception):
-    """A Dust response that was not a success, classified and attributed."""
+    """A Dust response that was not a success, classified and attributed.
 
-    def __init__(self, status: int, kind: DustFailureKind, code: str | None, message: str) -> None:
+    ``body`` carries the structured Dust payload (``{"error": {...}}``) so the
+    host can classify on the error code, not just the message: Hermes reads
+    ``exc.body`` for its ``model_not_found``/``rate_limit``/``billing`` verdicts.
+    Dust's ``model_disabled`` (model retired or not enabled for the workspace)
+    is translated to ``model_not_found`` there — the host copy for it ("Model
+    'X' isn't available … pick another with /model") is exactly right, while
+    the raw 400 would read as a malformed request.
+    """
+
+    def __init__(
+        self,
+        status: int,
+        kind: DustFailureKind,
+        code: str | None,
+        message: str,
+        body: Any | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.kind = kind
         self.code = code
+        self.body = body
+
+
+#: Dust error types that mean "this model id cannot serve here", translated to
+#: the ``model_not_found`` code the host classifies (and recovers) correctly.
+_MODEL_UNAVAILABLE_TYPES = frozenset({"model_disabled", "model_not_found", "model_not_available"})
 
 
 def classify_status(status: int) -> DustFailureKind:
@@ -425,10 +447,20 @@ def dust_json(
         transport = ""
         if not detail:
             transport = _transport_hint(response.raw)
+        exc_body: Any | None = response.body
+        exc_code = code
+        if isinstance(exc_body, dict):
+            error = exc_body.get("error")
+            if isinstance(error, dict) and error.get("type") in _MODEL_UNAVAILABLE_TYPES:
+                # Report the host-readable code while keeping Dust's own type
+                # and message intact for the logs.
+                exc_body = {**exc_body, "error": {**error, "code": "model_not_found"}}
+                exc_code = "model_not_found"
         raise DustApiError(
             response.status,
             classify_status(response.status),
-            code,
+            exc_code,
             f"Dust {path} failed with {response.status}{label}: {detail or 'request failed'}{transport}",
+            body=exc_body,
         )
     return response.body

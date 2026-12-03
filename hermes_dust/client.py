@@ -30,6 +30,7 @@ from typing import Any, Iterator
 from hermes_dust.bridge.protocol import NOT_BRIDGED, pod_name_for, tool_signatures
 from hermes_dust.bridge.session import BridgeSession
 from hermes_dust.bridge_note import hermes_bridge_note
+from hermes_dust.catalog_cache import check_model_allowed, load_cached_models
 from hermes_dust.conversations import (
     DustConversationGoneError,
     DustTurn,
@@ -294,6 +295,14 @@ class DustClient:
         if selection is None:
             raise ValueError(f"{model} is not a Dust model; pick one from the dust provider.")
         provider_id, model_id = selection
+        # Fail fast on a stale stored selection (e.g. an id from an old
+        # hardcoded fallback the workspace no longer authorizes) instead of
+        # burning a turn on Dust's HTTP 400 ``model_disabled``. Only a fresh
+        # cache blocks; a stale or missing cache lets the send through and
+        # Dust answers authoritatively (translated to model_not_found).
+        cached = load_cached_models()
+        if cached is not None:
+            check_model_allowed(f"{provider_id}:{model_id}", cached[0])
         reasoning_effort = variant_effort or self.config.reasoning_effort
         plan = plan_turn(self.threads, prompt)
         ops = self._pod_ops()
