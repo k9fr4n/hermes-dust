@@ -4,6 +4,7 @@ import unittest
 
 from hermes_dust.history import (
     DustThreadStore,
+    conversation_title,
     digest_history,
     plan_turn,
     remember_turn,
@@ -60,6 +61,13 @@ class TestHistory(unittest.TestCase):
         threads.set("c", "3")
         self.assertIsNone(threads.get("a"))
         self.assertEqual(threads.get("b"), "2")
+
+    def test_conversation_title_from_last_user_message(self) -> None:
+        prompt = [_text("user", "  hello\nthere  "), _text("assistant", "hi"), _text("user", "more  stuff")]
+        self.assertEqual(conversation_title(prompt), "more stuff")
+        self.assertEqual(conversation_title([_text("assistant", "hi")]), "Hermes conversation")
+        long = "x" * 200
+        self.assertEqual(len(conversation_title([_text("user", long)])), 80)
 
 
 if __name__ == "__main__":

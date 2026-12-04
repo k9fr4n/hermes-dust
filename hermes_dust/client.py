@@ -40,7 +40,7 @@ from hermes_dust.conversations import (
     post_message,
     read_agent_message,
 )
-from hermes_dust.history import DustThreadStore, plan_turn, remember_turn
+from hermes_dust.history import DustThreadStore, conversation_title, plan_turn, remember_turn
 from hermes_dust.http import DustRequestContext, dust_json
 from hermes_dust.models import REASONING_EFFORTS, decode_model_id
 from hermes_dust.sse import iter_sse_events
@@ -354,6 +354,7 @@ class DustClient:
                 model_id=model_id,
                 reasoning_effort=reasoning_effort,
                 space_id=ops.get("space_id"),
+                title=conversation_title(prompt) if plan.kind == "create" else None,
             )
 
         def json_fn(path: str, method: str = "GET", body: Any = None) -> Any:

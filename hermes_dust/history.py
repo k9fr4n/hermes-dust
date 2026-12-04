@@ -121,6 +121,20 @@ def _transcript(messages: list[RenderedMessage]) -> str:
     return "\n".join(m.text for m in messages if m.text != "")
 
 
+def conversation_title(prompt: list[dict[str, Any]], max_len: int = 80) -> str:
+    """A Dust conversation title from the prompt's last user message.
+
+    Dust requires a title at creation (was server-default); deriving it from
+    the human's own words keeps the workspace browsable instead of stamping
+    every conversation alike.
+    """
+    for message in reversed(render_all(prompt)):
+        if message.role == "user" and message.text.strip() != "":
+            collapsed = re.sub(r"\s+", " ", message.text.strip())
+            return collapsed[:max_len] if len(collapsed) > max_len else collapsed
+    return "Hermes conversation"
+
+
 def plan_turn(threads: DustThreadStore, prompt: list[dict]) -> TurnPlan:
     """Decide how to send a prompt to Dust."""
     messages = render_all(prompt)

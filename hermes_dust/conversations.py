@@ -11,7 +11,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from hermes_dust.constants import USER_MESSAGE_ORIGIN
 from hermes_dust.http import DustApiError
 
 # Agent events after which no further events will arrive for a turn.
@@ -43,6 +42,8 @@ class DustTurn:
     full_name: str = "hermes"
     email: str = ""
     timezone: str = "UTC"
+    title: str | None = None
+    profile_picture_url: str | None = None
     model_provider: str | None = None
     model_id: str | None = None
     reasoning_effort: str | None = None
@@ -65,10 +66,11 @@ class DustTurnHandle:
 def message_payload(turn: DustTurn) -> dict[str, Any]:
     """Build the message payload shared by both send routes.
 
-    ``origin`` is stamped here and nowhere else, and ``DustTurn`` has no
-    field that could change it. That is deliberate: Dust bills a turn as
-    programmatic unless the origin is one it classifies as interactive, so
-    an override would be a way to accidentally pay API prices.
+    Since early December 2026 Dust rejects ``origin: "cli"`` (strict enum)
+    and requires ``context.profilePictureUrl``. No ``origin`` is sent at
+    all: Dust then applies its default classification, which for a WorkOS
+    **user** grant stays interactive usage — there is deliberately still no
+    API-key path, which Dust would bill as programmatic usage regardless.
     """
     payload: dict[str, Any] = {
         "content": turn.content,
@@ -78,7 +80,7 @@ def message_payload(turn: DustTurn) -> dict[str, Any]:
             "fullName": turn.full_name,
             "email": turn.email,
             "timezone": turn.timezone,
-            "origin": USER_MESSAGE_ORIGIN,
+            "profilePictureUrl": turn.profile_picture_url,
             "clientSideMCPServerIds": list(turn.client_side_mcp_server_ids),
         },
     }
@@ -207,11 +209,9 @@ def create_conversation(
         body={
             "visibility": "unlisted",
             **({} if (space_id or turn.space_id) is None else {"spaceId": space_id or turn.space_id}),
-            **(
-                {}
-                if not turn.content_fragments
-                else {"contentFragments": list(turn.content_fragments)}
-            ),
+            # Required by Dust since early December 2026 (was server-default).
+            "title": turn.title or "Hermes conversation",
+            "contentFragments": list(turn.content_fragments),
             "message": message_payload(turn),
         },
     )

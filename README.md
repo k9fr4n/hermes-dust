@@ -237,12 +237,16 @@ Validate without Hermes core (protocol only):
 python3 -m unittest discover -s tests
 ```
 
-## Billing: the `cli` origin
+## Billing
 
-Every message is stamped `origin: "cli"` with `User-Agent: Dust CLI` under a
-WorkOS **user** grant. Dust bills the turn as interactive user usage only
-with that combination. Neither can be overridden, and there is no API-key
-path — on purpose.
+Every message is sent under a WorkOS **user** grant with `User-Agent: Dust CLI`.
+Dust bills the turn as interactive user usage with that combination. There is
+no API-key path — on purpose.
+
+> Depuis début décembre 2026, Dust refuse `origin: "cli"` (enum strict) et
+> exige `title`, `contentFragments` et `context.profilePictureUrl`. Le plugin
+> n'envoie donc plus d'`origin` : la classification retombe sur le défaut Dust
+> pour un user grant. Le titre est dérivé du dernier message utilisateur.
 
 ## How a call works
 

@@ -1,4 +1,4 @@
-"""Fixed Dust and WorkOS endpoints, and the constant deciding billing.
+"""Fixed Dust and WorkOS endpoints.
 
 Ported from opencode-dust ``src/dust/constants.ts``. These are external
 protocol constants, not deployment tunables: changing any of them changes
@@ -7,14 +7,13 @@ which service is talked to, not how this plugin is configured.
 
 from __future__ import annotations
 
-# Origin stamped on every user message. Dust classifies a turn as
-# programmatic usage when the message origin maps to "programmatic" in
-# front/lib/api/programmatic_usage/common.ts. "cli" maps to "user" while
-# "api" and "cli_programmatic" map to "programmatic". This plugin
-# authenticates as a WorkOS user grant and stamps "cli", so its turns are
-# billed as interactive user usage — the same as the Dust web app.
-# There is deliberately no way to override this per request.
-USER_MESSAGE_ORIGIN = "cli"
+# Billing note (December 2026): the plugin used to stamp ``origin: "cli"``
+# on every user message so Dust classified turns as interactive user usage
+# (same as the Dust web app). Dust now rejects ``"cli"`` with a strict enum,
+# so no origin is sent at all: classification falls back to Dust's default
+# for the request's credential. This plugin only ever authenticates as a
+# WorkOS **user** grant (there is deliberately no API-key path, which Dust
+# would bill as programmatic usage regardless of origin).
 
 # WorkOS tenant issuing Dust user grants.
 WORKOS_DOMAIN = "api.workos.com"

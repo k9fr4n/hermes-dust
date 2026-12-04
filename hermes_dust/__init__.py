@@ -9,7 +9,6 @@ profile, credential pool, tool dispatch) stays in ``provider.py`` and
 
 from hermes_dust.constants import (
     DUST_DEFAULT_REGION,
-    USER_MESSAGE_ORIGIN,
     WORKOS_CLIENT_ID,
     WORKOS_DEVICE_AUTHORIZE_URL,
     WORKOS_REGION_CLAIM,
@@ -22,7 +21,6 @@ from hermes_dust.constants import (
 
 __all__ = [
     "DUST_DEFAULT_REGION",
-    "USER_MESSAGE_ORIGIN",
     "WORKOS_CLIENT_ID",
     "WORKOS_DEVICE_AUTHORIZE_URL",
     "WORKOS_REGION_CLAIM",

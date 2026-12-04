@@ -31,11 +31,18 @@ def _conversation() -> dict:
 
 
 class TestConversations(unittest.TestCase):
-    def test_payload_stamps_cli_origin(self) -> None:
+    def test_payload_has_no_origin_but_profile_picture(self) -> None:
+        # Since December 2026 Dust rejects origin "cli" and requires
+        # context.profilePictureUrl: no origin is sent at all.
         payload = message_payload(DustTurn(agent_s_id="dust", content="hi"))
-        self.assertEqual(payload["context"]["origin"], "cli")
+        self.assertNotIn("origin", payload["context"])
+        self.assertIsNone(payload["context"]["profilePictureUrl"])
         self.assertEqual(payload["mentions"], [{"configurationId": "dust"}])
         self.assertNotIn("modelSelection", payload)
+        pictured = message_payload(
+            DustTurn(agent_s_id="dust", content="hi", profile_picture_url="https://x/y.png")
+        )
+        self.assertEqual(pictured["context"]["profilePictureUrl"], "https://x/y.png")
 
     def test_payload_model_selection(self) -> None:
         turn = DustTurn(
@@ -107,6 +114,18 @@ class TestConversations(unittest.TestCase):
 
         handle = create_conversation(respond, DustTurn(agent_s_id="dust", content="hi"))
         self.assertIsNone(handle.agent_message_id)
+
+    def test_create_conversation_sends_title_and_empty_fragments(self) -> None:
+        seen: dict = {}
+
+        def respond(path: str, method: str = "GET", body: object = None) -> object:
+            seen.update(body if isinstance(body, dict) else {})
+            return {"conversation": {"sId": "conv1", "content": [[{"type": "user_message", "sId": "u1"}]]}}
+
+        create_conversation(respond, DustTurn(agent_s_id="dust", content="hi", title="My topic"))
+        self.assertEqual(seen.get("title"), "My topic")
+        self.assertEqual(seen.get("contentFragments"), [])
+        self.assertEqual(seen.get("visibility"), "unlisted")
 
     def test_post_message_returns_agent_message_id(self) -> None:
         def respond(path: str, method: str = "GET", body: object = None) -> object:

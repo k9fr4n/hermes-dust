@@ -4,7 +4,6 @@ import unittest
 
 from hermes_dust.constants import (
     DUST_DEFAULT_REGION,
-    USER_MESSAGE_ORIGIN,
     dust_api_base,
     dust_host,
     dust_private_api_base,
@@ -12,8 +11,6 @@ from hermes_dust.constants import (
 
 
 class TestConstants(unittest.TestCase):
-    def test_origin_is_cli(self) -> None:
-        self.assertEqual(USER_MESSAGE_ORIGIN, "cli")
 
     def test_known_regions(self) -> None:
         self.assertEqual(dust_host("us-central1"), "https://dust.tt")
