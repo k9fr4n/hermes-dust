@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -452,6 +453,36 @@ class DustClient:
             f"{empty_reads} reads without a reply)."
         )
 
+    def _find_owner(
+        self, tool_call_id: str
+    ) -> tuple[_TurnState, str] | tuple[None, None]:
+        """Find the turn awaiting this tool result, tolerating host renames.
+
+        Hermes renames a tool call id when it sees the same id twice
+        (``hermes-step1-0-1`` → ``hermes-step1-0-1_d2``), which happens when a
+        follow-up is missed and the call is re-yielded. Matching on the exact
+        id first, then on the id with a trailing ``_d<N>`` rename suffix
+        stripped, keeps one rename from orphaning every later outcome — an
+        orphaned outcome used to mean a brand-new Dust conversation per turn.
+        The stripped form only counts when it is actually pending, so an
+        unrelated id that happens to end in ``_d2`` can never hijack a turn.
+        """
+        if not tool_call_id:
+            return None, None
+        for turn in self._turns.values():
+            if turn.session is None:
+                continue
+            if tool_call_id in turn.session.pending_tool_ids():
+                return turn, tool_call_id
+        renamed = re.sub(r"_d\d+$", "", tool_call_id)
+        if renamed != tool_call_id:
+            for turn in self._turns.values():
+                if turn.session is None:
+                    continue
+                if renamed in turn.session.pending_tool_ids():
+                    return turn, renamed
+        return None, None
+
     def _find_follow_up(self, results: list[tuple[str, str, bool]]) -> _TurnState | None:
         if not results:
             return None
@@ -667,11 +698,21 @@ class DustClient:
         tools = _openai_tools(extra)
         shell_tool = _shell_tool_name(tools) or "terminal"
         results = _tool_results(messages)
-        follow_up = self._find_follow_up(results)
-        if follow_up is not None and follow_up.session is not None:
+        if results:
+            # Route each tool result to the turn awaiting it, tolerating the
+            # host's _d<N> rename suffix. A result that belongs nowhere (late
+            # duplicate for a finished turn, host artifact) must not veto the
+            # others: all-or-nothing matching used to orphan the whole batch
+            # and fork a new Dust conversation per turn.
+            follow_up: _TurnState | None = None
             for tool_call_id, output, is_error in results:
-                follow_up.session.record_outcome(tool_call_id, output, is_error)
-            return follow_up, shell_tool
+                owner, normalized = self._find_owner(tool_call_id)
+                if owner is None or owner.session is None or normalized is None:
+                    continue
+                if owner.session.record_outcome(normalized, output, is_error):
+                    follow_up = owner
+            if follow_up is not None:
+                return follow_up, shell_tool
         prompt = _host_messages_to_prompt(messages)
         return self._send(prompt, model, tools, extra), shell_tool
 
