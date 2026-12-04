@@ -59,6 +59,40 @@ class TestPodRouting(unittest.TestCase):
         os.environ["HERMES_DUST_POD"] = "hermes-pinned"
         self.assertEqual(routing.resolve_pod_name("default", "telegram"), "hermes-pinned")
 
+    def test_cron_job_from_ticker_identity(self) -> None:
+        import sys
+        import types
+        from dataclasses import dataclass
+
+        @dataclass(frozen=True)
+        class CronExecution:
+            job_id: str
+            job_name: str
+            execution_id: str
+            source: str
+            scheduled_instant: object
+            started_at: object
+            profile: str
+
+        cron_pkg = types.ModuleType("cron")
+        identity = types.ModuleType("cron.execution_identity")
+        identity.current_cron_execution = lambda: CronExecution(
+            job_id="95181a9541e3", job_name="Oeil CELL NA", execution_id="e1",
+            source="builtin", scheduled_instant=None, started_at=None, profile="default",
+        )
+        cron_pkg.execution_identity = identity
+        sys.modules["cron"] = cron_pkg
+        sys.modules["cron.execution_identity"] = identity
+        self.addCleanup(lambda: (sys.modules.pop("cron", None), sys.modules.pop("cron.execution_identity", None)))
+        # The ticker fire hides in a local-* session: identity carries the job.
+        category, job = routing.detect_category({"extra_body": {"dust_session_id": "local-4f49e5b4"}})
+        self.assertEqual((category, job), ("cronjobs", "95181a9541e3"))
+        self.assertEqual(routing.get_hermes_profile(), "default")
+        # Outside a fire: no job, no leak.
+        identity.current_cron_execution = lambda: None
+        category, job = routing.detect_category({"extra_body": {"dust_session_id": "local-4f49e5b4"}})
+        self.assertEqual((category, job), ("sessions", ""))
+
     def test_cron_job_from_scheduler_context(self) -> None:
         import sys
         import types

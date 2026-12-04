@@ -125,6 +125,16 @@ def get_hermes_profile(explicit: str = "") -> str:
         value = _explicit_env(name)
         if value:
             return sanitize_segment(value, _FALLBACK_PROFILE)
+    # A cron fire runs under its job's profile (multiplex scheduler serves
+    # several profiles in one process, so the process home would lie).
+    execution = cron_execution()
+    if execution is not None:
+        try:
+            profile = sanitize_segment(str(getattr(execution, "profile", "") or ""))
+        except Exception:
+            profile = ""
+        if profile:
+            return profile
     name = _profile_from_home(_bound_profile_home())
     if name:
         return name
@@ -172,6 +182,22 @@ def extract_cron_job_id(session_id: str) -> str:
     return sanitize_segment(match.group(1))
 
 
+def cron_execution() -> Any | None:
+    """The bound cron fire for this turn, if any.
+
+    ``cron.execution_identity.current_cron_execution()`` is bound by the
+    scheduler for every fire (ticker, manual run, dashboard) and follows the
+    agent onto its threads via ``copy_context`` — unlike the session id,
+    which stays a plain ``local-…`` id with ``platform=cron``. Returns the
+    ``CronExecution`` (``job_id``, ``job_name``, ``profile`` …) or ``None``.
+    """
+    try:
+        from cron.execution_identity import current_cron_execution
+        return current_cron_execution()
+    except Exception:
+        return None
+
+
 def cron_job_from_context(session_id: str, extra: Any = None) -> str:
     """Cron job id for this turn, else ``""``.
 
@@ -190,6 +216,14 @@ def cron_job_from_context(session_id: str, extra: Any = None) -> str:
             echoed = body.get("dust_cron_job_id")
             if isinstance(echoed, str) and sanitize_segment(echoed):
                 return sanitize_segment(echoed)
+    execution = cron_execution()
+    if execution is not None:
+        try:
+            job_id = sanitize_segment(str(getattr(execution, "job_id", "") or ""))
+        except Exception:
+            job_id = ""
+        if job_id:
+            return job_id
     if not session_id:
         return ""
     try:
